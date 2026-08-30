@@ -1,0 +1,141 @@
+{
+  "name": "Lead-Empfänger (Guide-Pages)",
+  "nodes": [
+    {
+      "id": "wh1",
+      "name": "Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "guide-leads",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "9a3d19b1-a948-4474-bc8f-9c71674828d5"
+    },
+    {
+      "id": "code1",
+      "name": "Lead validieren",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "jsCode": "// Nimmt den Lead vom Formular deiner Guide-Page entgegen, prueft ihn und baut die CSV-Zeile.\n// CSV-Spalten (ohne Kopfzeile): zeitpunkt,name,email,quelle\nconst body = $input.first().json.body || $input.first().json;\nconst name = String(body.name || '').trim().slice(0, 200);\nconst email = String(body.email || '').trim().slice(0, 200);\nconst quelle = String(body.quelle || body.page || '').trim().slice(0, 200);\n\nif (!email || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {\n  throw new Error('Ungueltige E-Mail');\n}\nif (!name) {\n  throw new Error('Name fehlt');\n}\n\nconst esc = (s) => '\"' + s.replace(/\"/g, '\"\"') + '\"';\nconst line = [new Date().toISOString(), name, email, quelle].map(esc).join(',') + '\\n';\n\nreturn [{\n  json: { name, email, quelle },\n  binary: {\n    data: {\n      data: Buffer.from(line, 'utf8').toString('base64'),\n      mimeType: 'text/csv',\n      fileName: 'guide-leads.csv'\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "wf1",
+      "name": "In Lead-Datei schreiben",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        -80
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "/home/node/.n8n/guide-leads.csv",
+        "dataPropertyName": "data",
+        "options": {
+          "append": true
+        }
+      }
+    },
+    {
+      "id": "ok1",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        -80
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "{\"ok\": true}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "err1",
+      "name": "Respond Fehler",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\": false, \"error\": \"Ungueltige Eingabe\"}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Lead Webhook": {
+      "main": [
+        [
+          {
+            "node": "Lead validieren",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead validieren": {
+      "main": [
+        [
+          {
+            "node": "In Lead-Datei schreiben",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Fehler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "In Lead-Datei schreiben": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

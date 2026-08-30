@@ -1,0 +1,6 @@
+.DS_Store
+.env
+*.bak-*
+workflows/_raw-dm-export.json
+workflows/build_community_json.py
+workflows/code_*.js

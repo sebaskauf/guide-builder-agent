@@ -1,0 +1,1444 @@
+{
+  "name": "Instagram Comment-to-DM Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "instagram-comments",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-post",
+      "name": "Instagram Comment Received",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -80,
+        160
+      ],
+      "webhookId": "insta-comments-post",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "EVENT_RECEIVED",
+        "options": {}
+      },
+      "id": "respond200",
+      "name": "Respond 200 to Meta",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        144,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const json = item.json;\n  const body = json.body || json;\n\n  if (body.entry) {\n    const entry = body.entry[0];\n\n    // Postback event (messaging)\n    if (entry?.messaging) {\n      const msg = entry.messaging[0];\n      if (msg?.postback) {\n        results.push({\n          json: {\n            eventType: 'postback',\n            senderId: msg.sender?.id || '',\n            payload: msg.postback?.payload || '',\n            title: msg.postback?.title || '',\n            timestamp: msg.timestamp\n          }\n        });\n        return results;\n      }\n\n      // EARLY trigger: Story-Reply OR Direct-DM containing word 'early' (case-insensitive, word-boundary)\n      // Skip echo messages (= DMs we sent out ourselves) and self-sent\n      if (msg?.message && !msg.message.is_echo && msg.sender?.id !== entry.id) {\n        const text = (msg.message.text || '').trim();\n\n        // ============================================\n        // STORY-TRIGGER - Antworten auf deine Story\n        // ============================================\n        // Wenn jemand mit einem Keyword auf deine Story antwortet (oder es dir als DM schreibt),\n        // geht sofort eine Button-DM raus. storyOnly: true = nur bei Story-Antworten ausloesen.\n        // Der Guide-Builder-Agent kann hier neue Trigger eintragen.\n        const STORY_TRIGGERS = [\n          {\n            keyword: 'guide',\n            storyOnly: true,\n            text: 'Moin! Hier ist der Guide aus meiner Story:',\n            url: 'https://DEIN-PROJEKT.pages.dev',\n            buttonTitle: 'Zum Guide'\n          }\n        ];\n\n        const norm = (' ' + text.toLowerCase().replace(/[^a-z0-9äöüß]+/g, ' ') + ' ');\n        const isStoryReply = !!(msg.message.reply_to && msg.message.reply_to.story);\n        const hit = STORY_TRIGGERS.find(t =>\n          norm.includes(' ' + t.keyword.toLowerCase() + ' ') && (!t.storyOnly || isStoryReply)\n        );\n        if (hit) {\n          const senderId = msg.sender?.id || '';\n          const messageBody = JSON.stringify({\n            recipient: { id: senderId },\n            message: {\n              attachment: {\n                type: 'template',\n                payload: {\n                  template_type: 'button',\n                  text: hit.text,\n                  buttons: [\n                    { type: 'web_url', url: hit.url, title: hit.buttonTitle }\n                  ]\n                }\n              }\n            }\n          });\n          results.push({\n            json: {\n              eventType: 'early_trigger',\n              senderId,\n              messageId: msg.message.mid || '',\n              messageText: text,\n              triggerKeyword: hit.keyword,\n              messageBody,\n              isStoryReply,\n              storyId: msg.message?.reply_to?.story?.id || '',\n              timestamp: msg.timestamp\n            }\n          });\n          return results;\n        }\n      }\n\n      // Other messaging events - skip\n      results.push({ json: { eventType: 'unknown' } });\n      return results;\n    }\n\n    // Comment event\n    const change = entry?.changes?.[0]?.value;\n    if (change) {\n      results.push({\n        json: {\n          eventType: 'comment',\n          commentId: change?.id || '',\n          commentText: (change?.text || '').trim(),\n          commentTextUpper: (change?.text || '').trim().toUpperCase(),\n          commenterId: change?.from?.id || '',\n          commenterUsername: change?.from?.username || '',\n          mediaId: change?.media?.id || '',\n          rawPayload: body\n        }\n      });\n      return results;\n    }\n  }\n\n  // Fallback: try direct body as comment\n  if (body.changes) {\n    const change = body.changes[0]?.value;\n    results.push({\n      json: {\n        eventType: 'comment',\n        commentId: change?.id || body.id || '',\n        commentText: (change?.text || body.text || '').trim(),\n        commentTextUpper: (change?.text || body.text || '').trim().toUpperCase(),\n        commenterId: change?.from?.id || body.from?.id || '',\n        commenterUsername: change?.from?.username || body.from?.username || '',\n        mediaId: change?.media?.id || body.media?.id || '',\n        rawPayload: body\n      }\n    });\n  } else {\n    results.push({\n      json: {\n        eventType: 'comment',\n        commentId: body.id || '',\n        commentText: (body.text || '').trim(),\n        commentTextUpper: (body.text || '').trim().toUpperCase(),\n        commenterId: body.from?.id || '',\n        commenterUsername: body.from?.username || '',\n        mediaId: body.media?.id || '',\n        rawPayload: body\n      }\n    });\n  }\n}\n\nreturn results;"
+      },
+      "id": "code1",
+      "name": "Extract Route Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        368,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================\n// KEYWORD CONFIG - deine Keywords\n// ============================================\n// Pro Video EIN Keyword. Felder:\n//   trigger      das Wort, das kommentiert werden muss (GROSS geschrieben)\n//   matchMode    \"exact\" (Kommentar = genau das Wort) oder \"contains\" (Wort kommt vor)\n//   response     die DM mit dem Link zu deiner Guide-Page ({username} wird ersetzt)\n//   gated        true = erst Follow-Check, Nicht-Follower kriegen die \"Folg mir kurz\"-DM mit Button\n//   buttonLabel / deliverable / deliverableNom   Texte fuer die Follow-Gate-DM (nur bei gated)\n//   universal    true = Keyword gilt fuer ALLE Videos (sonst lernt es das erste Video, first-comment-wins)\n//\n// MULTI-BINDING (dasselbe Keyword fuer mehrere Videos parallel): statt \"response\" ein\n// \"bindings\"-Array. Eintraege mit fester mediaId sind hart gebunden; Eintraege mit\n// mediaId: null werden der Reihe nach an neue Videos vergeben (erster Kommentar lockt).\n//   { trigger: \"GUIDE\", matchMode: \"exact\", gated: false,\n//     bindings: [\n//       { mediaId: \"1789...\", response: \"Antwort fuer das alte Video ...\" },\n//       { mediaId: null, response: \"Antwort fuer das naechste neue Video ...\" }\n//     ] },\n//\n// Der Guide-Builder-Agent traegt neue Keywords hier automatisch ein.\nconst KEYWORD_CONFIG = [\n  { trigger: \"GUIDE\", matchMode: \"exact\", gated: false,\n    response: \"Moin! Hier ist der Guide aus dem Video: https://DEIN-PROJEKT.pages.dev - viel Spass!\" },\n  { trigger: \"CHECKLISTE\", matchMode: \"exact\", gated: true,\n    response: \"Alles klar! Hier ist die Checkliste aus dem Video: https://DEIN-PROJEKT.pages.dev - viel Spass!\",\n    buttonLabel: \"Schick mir die Checkliste\", deliverable: \"die Checkliste\", deliverableNom: \"die Checkliste\" }\n];\n\n// ============================================\n// COMMENT REPLY CONFIG - oeffentliche Antworten unter den Kommentar (jeder 2. Kommentar)\n// ============================================\nconst COMMENT_REPLIES = [\n  \"Abgeschickt!\",\n  \"Geschickt, schau in deine DMs!\",\n  \"Ist raus!\",\n  \"Habs dir geschickt!\",\n  \"Schau in deine Anfragen, falls nichts ankommt!\"\n];\n// ============================================\n\n// ============================================\n\nconst { commentTextUpper, mediaId, commenterId, commentId, commenterUsername } = $input.first().json;\n\nconst matchedKeyword = KEYWORD_CONFIG.find(kw => {\n  if (kw.matchMode === 'contains') return commentTextUpper.includes(kw.trigger.toUpperCase());\n  return commentTextUpper === kw.trigger.toUpperCase();\n});\n\nif (!matchedKeyword) {\n  return [{ json: { match: false, duplicate: false, rateLimited: false, commentTextUpper, mediaId, reason: 'Kein passendes Keyword' } }];\n}\n\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.learnedMediaIds) staticData.learnedMediaIds = {};\nif (!staticData.sentDMs) staticData.sentDMs = {};\nif (!staticData.rateLimits) staticData.rateLimits = {};\nif (!staticData.commentReplyCounters) staticData.commentReplyCounters = {};\n\nconst trigger = matchedKeyword.trigger.toUpperCase();\nlet learned = false;\nlet activeResponse = matchedKeyword.response;\nlet activeGated = matchedKeyword.gated || false;\n\nif (matchedKeyword.bindings) {\n  // MULTI-BINDING: (Keyword + Video-ID) -> Response. Altes Video bleibt aktiv, neues Video kriegt eigene Antwort.\n  if (!staticData.multiBindingLocks) staticData.multiBindingLocks = {};\n  const locks = staticData.multiBindingLocks[trigger] || (staticData.multiBindingLocks[trigger] = {});\n\n  // 1) Exakte Bindung: statisch hinterlegte mediaId ODER frueher gelockte pending-Bindung\n  let bIdx = matchedKeyword.bindings.findIndex(b => b.mediaId === mediaId);\n  if (bIdx === -1 && locks[mediaId] !== undefined && matchedKeyword.bindings[locks[mediaId]]) {\n    bIdx = locks[mediaId];\n  }\n\n  // 2) Sonst: freie pending-Bindung (mediaId: null) auf dieses Video locken\n  if (bIdx === -1) {\n    const lockedIdxSet = new Set(Object.values(locks));\n    bIdx = matchedKeyword.bindings.findIndex((b, i) => b.mediaId === null && !lockedIdxSet.has(i));\n    if (bIdx === -1) {\n      return [{ json: { match: false, duplicate: false, rateLimited: false, mediaId, keyword: matchedKeyword.trigger, reason: 'Multi-Binding: keine freie Bindung fuer Video ' + mediaId } }];\n    }\n    locks[mediaId] = bIdx;\n    learned = true;\n  }\n\n  activeResponse = matchedKeyword.bindings[bIdx].response;\n  // Per-Binding gated (optional): Bindung kann das Keyword-Level-gated ueberschreiben\n  if (matchedKeyword.bindings[bIdx].gated !== undefined) activeGated = matchedKeyword.bindings[bIdx].gated;\n} else if (!matchedKeyword.universal) {\n  // Standard: 1 Keyword = 1 Video (first-comment-wins), unveraendert\n  const knownMediaId = staticData.learnedMediaIds[trigger];\n\n  if (!knownMediaId) {\n    staticData.learnedMediaIds[trigger] = mediaId;\n    learned = true;\n  } else if (knownMediaId !== mediaId) {\n    return [{ json: { match: false, duplicate: false, rateLimited: false, mediaId, keyword: matchedKeyword.trigger, reason: 'Keyword gehoert zu Video ' + knownMediaId + ', nicht zu ' + mediaId } }];\n  }\n}\n\nconst now = Date.now();\nconst THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;\nconst ONE_HOUR = 60 * 60 * 1000;\n\nfor (const key of Object.keys(staticData.sentDMs)) {\n  if (now - staticData.sentDMs[key] > THIRTY_DAYS) delete staticData.sentDMs[key];\n}\nfor (const key of Object.keys(staticData.rateLimits)) {\n  staticData.rateLimits[key] = staticData.rateLimits[key].filter(ts => now - ts < ONE_HOUR);\n  if (staticData.rateLimits[key].length === 0) delete staticData.rateLimits[key];\n}\n\nconst dedupKey = `${commenterId}_${mediaId}_${matchedKeyword.trigger}`;\nconst duplicate = !!staticData.sentDMs[dedupKey];\n\nconst rateLimitKey = `rate_${commenterId}`;\nconst recentDMs = staticData.rateLimits[rateLimitKey] || [];\nconst rateLimited = recentDMs.length >= 5;\n\nconst responseMessage = activeResponse.replace('{username}', commenterUsername || 'du');\nconst responseMessageSafe = JSON.stringify(responseMessage).slice(1, -1);\nconst waitSeconds = Math.floor(Math.random() * 31) + 30;\n\n// Comment reply counter (per mediaId)\nconst counterKey = `reply_${mediaId}`;\nconst counter = (staticData.commentReplyCounters[counterKey] || 0) + 1;\nstaticData.commentReplyCounters[counterKey] = counter;\nconst shouldReplyComment = counter % 2 === 0;\nconst commentReplyText = COMMENT_REPLIES[Math.floor(Math.random() * COMMENT_REPLIES.length)];\n\n// Optional: Hier koenntest du dich selbst benachrichtigen lassen (z.B. Telegram/Slack),\n// wenn ein bestimmtes Keyword kommentiert wird. Zugangsdaten dafuer NIE im Klartext in den\n// Workflow schreiben - immer n8n-Credentials oder Umgebungsvariablen nutzen.\n\nreturn [{ json: {\n  match: true,\n  duplicate,\n  rateLimited,\n  learned,\n  commentId,\n  commenterId,\n  commenterUsername,\n  mediaId,\n  keyword: matchedKeyword.trigger,\n  responseMessage: responseMessageSafe,\n  dedupKey,\n  rateLimitKey,\n  waitSeconds,\n  gated: activeGated,\n  buttonLabel: matchedKeyword.buttonLabel || 'Schick mir den Link',\n  deliverable: matchedKeyword.deliverable || 'den Link',\n  deliverableNom: matchedKeyword.deliverableNom || 'der Link',\n  shouldReplyComment,\n  commentReplyText\n} }];"
+      },
+      "id": "code2",
+      "name": "Keyword Match + Dedup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        -16
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "match-check",
+              "leftValue": "={{ $json.match }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            },
+            {
+              "id": "dedup-check",
+              "leftValue": "={{ $json.duplicate }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            },
+            {
+              "id": "rate-check",
+              "leftValue": "={{ $json.rateLimited }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if1",
+      "name": "Should Send DM",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "amount": "={{ $('Keyword Match + Dedup').first().json.waitSeconds }}"
+      },
+      "id": "wait1",
+      "name": "Human Delay",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        -416
+      ],
+      "webhookId": "8e64a683-eb00-4dad-904f-f097635a7bd2"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.instagram.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"recipient\": {\n    \"comment_id\": \"{{ $('Keyword Match + Dedup').first().json.commentId }}\"\n  },\n  \"message\": {\n    \"text\": \"{{ $('Keyword Match + Dedup').first().json.responseMessage }}\"\n  }\n}",
+        "options": {}
+      },
+      "id": "http1",
+      "name": "Send Private Reply DM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1152,
+        -416
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nif (!staticData.sentDMs) staticData.sentDMs = {};\nif (!staticData.rateLimits) staticData.rateLimits = {};\n\nconst matchData = $('Keyword Match + Dedup').first().json;\nconst { dedupKey, rateLimitKey, commenterUsername, keyword, learned, shouldReplyComment, commentReplyText, commentId } = matchData;\nconst now = Date.now();\n\nstaticData.sentDMs[dedupKey] = now;\n\nif (!staticData.rateLimits[rateLimitKey]) staticData.rateLimits[rateLimitKey] = [];\nstaticData.rateLimits[rateLimitKey].push(now);\n\nconst learnedMsg = learned ? ' (Media-ID auto-gelernt!)' : '';\nreturn [{ json: {\n  success: true,\n  message: `DM an ${commenterUsername} fuer Keyword \"${keyword}\"${learnedMsg}`,\n  timestamp: new Date().toISOString(),\n  shouldReplyComment,\n  commentReplyText,\n  commentId\n} }];"
+      },
+      "id": "code3",
+      "name": "Log Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1488,
+        -448
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\n\nreturn [{ json: {\n  success: false,\n  errorDetails: item,\n  timestamp: new Date().toISOString(),\n  note: 'DM sending failed - check errorDetails for API response'\n} }];"
+      },
+      "id": "code4",
+      "name": "Handle DM Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1488,
+        -320
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "noop1",
+      "name": "No Match - Skip",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1104,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "event-check",
+              "leftValue": "={{ $json.eventType }}",
+              "rightValue": "comment",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-event-type",
+      "name": "Is Comment Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        576,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "gated-check",
+              "leftValue": "={{ $json.gated }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-gated",
+      "name": "Is Gated Keyword?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1104,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://graph.instagram.com/v21.0/{{ $('Keyword Match + Dedup').first().json.commenterId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "is_user_follow_business"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "http-follower-check",
+      "name": "Check Follower Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1296,
+        -176
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "follower-check",
+              "leftValue": "={{ $json.is_user_follow_business }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-follower",
+      "name": "Is Follower?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1488,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.instagram.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"recipient\": {\n    \"comment_id\": \"{{ $('Keyword Match + Dedup').first().json.commentId }}\"\n  },\n  \"message\": {\n    \"attachment\": {\n      \"type\": \"template\",\n      \"payload\": {\n        \"template_type\": \"button\",\n        \"text\": \"Moin! Vielen Dank f\\u00fcr deinen Kommentar \\ud83d\\ude4c Klick einfach den Button unten und ich schick dir {{ $('Keyword Match + Dedup').first().json.deliverable }} sofort zu!\",\n        \"buttons\": [\n          {\n            \"type\": \"postback\",\n            \"title\": \"{{ $('Keyword Match + Dedup').first().json.buttonLabel }} \\ud83d\\udce9\",\n            \"payload\": \"FOLLOW_CONFIRM_{{ $('Keyword Match + Dedup').first().json.keyword }}\"\n          }\n        ]\n      }\n    }\n  }\n}",
+        "options": {}
+      },
+      "id": "http-gate-dm",
+      "name": "Send Follow-Gate DM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1488,
+        -32
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nif (!staticData.pendingGates) staticData.pendingGates = {};\n\nconst matchData = $('Keyword Match + Dedup').first().json;\nconst SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;\nconst now = Date.now();\n\nfor (const key of Object.keys(staticData.pendingGates)) {\n  if (now - staticData.pendingGates[key].storedAt > SEVEN_DAYS) {\n    delete staticData.pendingGates[key];\n  }\n}\n\nstaticData.pendingGates[matchData.commenterId] = {\n  responseMessage: matchData.responseMessage,\n  keyword: matchData.keyword,\n  mediaId: matchData.mediaId,\n  commentId: matchData.commentId,\n  deliverable: matchData.deliverable || 'den Link',\n  deliverableNom: matchData.deliverableNom || 'der Link',\n  storedAt: now\n};\n\nreturn [{ json: {\n  success: true,\n  type: 'gate',\n  message: `Follow-Gate DM an ${matchData.commenterUsername} fuer Keyword \"${matchData.keyword}\"`,\n  timestamp: new Date().toISOString(),\n  shouldReplyComment: matchData.shouldReplyComment,\n  commentReplyText: matchData.commentReplyText,\n  commentId: matchData.commentId\n} }];"
+      },
+      "id": "code-log-gate",
+      "name": "Log Gate Sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "reply-check",
+              "leftValue": "={{ $json.shouldReplyComment }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-reply",
+      "name": "Should Reply to Comment?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1872,
+        -432
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.instagram.com/v21.0/{{ $json.commentId }}/replies",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"message\": \"{{ $json.commentReplyText }}\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "http-reply",
+      "name": "Reply to Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2192,
+        -432
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "found-check",
+              "leftValue": "={{ $json.found }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-pb-valid",
+      "name": "Valid Postback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        928,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://graph.instagram.com/v21.0/{{ $('Resolve Postback Data').first().json.senderId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "is_user_follow_business"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "http-follower-pb",
+      "name": "Check Follower (Postback)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1152,
+        224
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "follower-pb-check",
+              "leftValue": "={{ $json.is_user_follow_business }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-follower-pb",
+      "name": "Is Follower (Postback)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1376,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.instagram.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"recipient\": {\n    \"id\": \"{{ $('Resolve Postback Data').first().json.senderId }}\"\n  },\n  \"message\": {\n    \"text\": \"{{ $('Resolve Postback Data').first().json.showThankYou ? 'Vielen Dank f\\u00fcr den Follow! \\ud83d\\ude4f ' + $('Resolve Postback Data').first().json.responseMessage.replace('Moin! ', '').replace('Alles klar! ', '') : $('Resolve Postback Data').first().json.responseMessage }}\"\n  }\n}",
+        "options": {}
+      },
+      "id": "http-send-link",
+      "name": "Send Link After Confirm",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1488,
+        144
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.instagram.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"recipient\": {\n    \"id\": \"{{ $('Resolve Postback Data').first().json.senderId }}\"\n  },\n  \"message\": {\n    \"attachment\": {\n      \"type\": \"template\",\n      \"payload\": {\n        \"template_type\": \"button\",\n        \"text\": \"Sorry, {{ $('Resolve Postback Data').first().json.deliverableNom || 'der Link' }} ist exklusiv f\\u00fcr meine Follower. Folg mir doch gerne rein und dann schick ich dir {{ $('Resolve Postback Data').first().json.deliverable || 'den Link' }} direkt zu \\ud83d\\udc4d\\ud83c\\udffb\",\n        \"buttons\": [\n          {\n            \"type\": \"web_url\",\n            \"url\": \"https://www.instagram.com/sebastiankauffmann/\",\n            \"title\": \"Jetzt folgen\"\n          },\n          {\n            \"type\": \"postback\",\n            \"title\": \"Hab dir gefolgt!\",\n            \"payload\": \"FOLLOW_THANKYOU_{{ $('Resolve Postback Data').first().json.keyword }}\"\n          }\n        ]\n      }\n    }\n  }\n}",
+        "options": {}
+      },
+      "id": "http-not-following",
+      "name": "Send Not Following Msg",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        304
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "noop-pb",
+      "name": "Postback Skip",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1104,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 10
+      },
+      "id": "cc8b8fae-4139-4ac7-8ae8-9f16ffd3466b",
+      "name": "Wait 10s Gate Retry",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1696,
+        80
+      ],
+      "webhookId": "a163f019-b443-4329-8a79-73e5917ffc40"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.instagram.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"recipient\": {\n    \"comment_id\": \"{{ $('Keyword Match + Dedup').first().json.commentId }}\"\n  },\n  \"message\": {\n    \"attachment\": {\n      \"type\": \"template\",\n      \"payload\": {\n        \"template_type\": \"button\",\n        \"text\": \"Moin! Vielen Dank f\\u00fcr deinen Kommentar \\ud83d\\ude4c Klick einfach den Button unten und ich schick dir {{ $('Keyword Match + Dedup').first().json.deliverable }} sofort zu!\",\n        \"buttons\": [\n          {\n            \"type\": \"postback\",\n            \"title\": \"{{ $('Keyword Match + Dedup').first().json.buttonLabel }} \\ud83d\\udce9\",\n            \"payload\": \"FOLLOW_CONFIRM_{{ $('Keyword Match + Dedup').first().json.keyword }}\"\n          }\n        ]\n      }\n    }\n  }\n}",
+        "options": {}
+      },
+      "id": "47b26e4a-6d71-49b9-af68-2b4659356ba3",
+      "name": "Retry Send Follow-Gate DM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1984,
+        80
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 10
+      },
+      "id": "cfff34d2-9c94-4700-8630-061eed9d2af0",
+      "name": "Wait 10s DM Retry",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1696,
+        -320
+      ],
+      "webhookId": "d30889a7-1ec0-4685-947c-ec03397d5564"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.instagram.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"recipient\": {\n    \"comment_id\": \"{{ $('Keyword Match + Dedup').first().json.commentId }}\"\n  },\n  \"message\": {\n    \"text\": \"{{ $('Keyword Match + Dedup').first().json.responseMessage }}\"\n  }\n}",
+        "options": {}
+      },
+      "id": "d4300897-e81f-4a9c-8036-a25a4f4e0c13",
+      "name": "Retry Send Private Reply DM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1952,
+        -288
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-thankyou",
+              "leftValue": "={{ $('Resolve Postback Data').first().json.showThankYou }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a6a191f7-267f-47c8-b8da-866d4703caeb",
+      "name": "Payload Router",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 30
+      },
+      "id": "fb7a08d5-dc03-4f81-8fbb-d11dba81fd6c",
+      "name": "Wait 30s Cache Retry",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1600,
+        448
+      ],
+      "webhookId": "4fd00280-47ec-4f4c-b206-76e272fa3654"
+    },
+    {
+      "parameters": {
+        "url": "=https://graph.instagram.com/v21.0/{{ $('Resolve Postback Data').first().json.senderId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "is_user_follow_business"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "dfe61359-0efa-4b89-b00f-694c243b611d",
+      "name": "Retry Check Follower Postback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1824,
+        448
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "follower-retry-check",
+              "leftValue": "={{ $json.is_user_follow_business }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals",
+                "rightType": "boolean"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a22c51ed-f1a6-4c14-8d62-0e98cdfc1412",
+      "name": "Is Follower (Retry)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2048,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "early-event-check",
+              "leftValue": "={{ $json.eventType }}",
+              "rightValue": "early_trigger",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-early-trigger",
+      "name": "Is Early Trigger?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        496,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const json = $input.first().json;\nconst senderId = json.senderId;\nconst triggerKeyword = json.triggerKeyword || 'early';\nconst dedupKey = `${senderId}_${triggerKeyword}`;\nconst now = Date.now();\nconst DEDUP_WINDOW = 24 * 60 * 60 * 1000; // 24h\n\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.earlyDedup) staticData.earlyDedup = {};\n\n// Cleanup expired entries\nfor (const key of Object.keys(staticData.earlyDedup)) {\n  if (now - staticData.earlyDedup[key] > DEDUP_WINDOW) {\n    delete staticData.earlyDedup[key];\n  }\n}\n\n// Skip if this user already got this keyword's DM in last 24h\nif (staticData.earlyDedup[dedupKey]) {\n  return [];\n}\n\n// Mark as DM'd\nstaticData.earlyDedup[dedupKey] = now;\n\nreturn [{ json: { ...json, dedupOk: true, senderId, triggerKeyword } }];"
+      },
+      "id": "code-early-dedup",
+      "name": "EARLY Dedup Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.instagram.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.messageBody }}",
+        "options": {}
+      },
+      "id": "http-send-early-dm",
+      "name": "Send EARLY DM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        944,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const { senderId, payload } = $input.first().json;\n\nlet keyword = '';\nlet showThankYou = false;\n\nif (payload && payload.startsWith('FOLLOW_THANKYOU_')) {\n  keyword = payload.replace('FOLLOW_THANKYOU_', '');\n  showThankYou = true;\n} else if (payload && payload.startsWith('FOLLOW_CONFIRM_')) {\n  keyword = payload.replace('FOLLOW_CONFIRM_', '');\n  showThankYou = false;\n} else {\n  return [{ json: { found: false, senderId, reason: 'Not a follow confirm postback' } }];\n}\n\nconst staticData = $getWorkflowStaticData('global');\nconst pending = (staticData.pendingGates || {})[senderId];\n\n// RESPONSE_MAP: die Antworten fuer GATED Keywords, wenn der Follow-Button geklickt wird.\n// MUSS synchron zur KEYWORD_CONFIG im Node \"Keyword Match + Dedup\" gepflegt werden\n// (der Guide-Builder-Agent macht das automatisch): pro gated Keyword ein Eintrag.\nconst RESPONSE_MAP = {\n  \"CHECKLISTE\": { response: \"Alles klar! Hier ist die Checkliste aus dem Video: https://DEIN-PROJEKT.pages.dev - viel Spass!\", deliverable: \"die Checkliste\", deliverableNom: \"die Checkliste\" },\n  \"TEST\": { response: \"Das ist ein Test-Keyword um den Follower-Gate Flow zu pruefen. Wenn du das hier siehst, hat alles funktioniert!\", deliverable: \"den Link\", deliverableNom: \"der Link\" }\n};\n\n// MULTI-BINDING-Keywords: Antwort haengt an der Video-ID. Der pendingGates-Cache traegt die\n// video-richtige Response aus dem Match -> hier hat er Vorrang vor der statischen RESPONSE_MAP.\n// (RESPONSE_MAP bleibt Fallback fuer Klicks nach >7 Tagen, dann gilt das neueste Video.)\n// Auch diese Liste pflegt der Guide-Builder-Agent mit.\nconst MULTI_BINDING_KEYWORDS = [];\nif (MULTI_BINDING_KEYWORDS.includes(keyword) && pending && pending.keyword === keyword && pending.responseMessage) {\n  return [{ json: {\n    found: true,\n    senderId,\n    keyword: pending.keyword,\n    responseMessage: pending.responseMessage,\n    deliverable: pending.deliverable || 'den Link',\n    deliverableNom: pending.deliverableNom || 'der Link',\n    commentId: pending.commentId,\n    showThankYou\n  } }];\n}\n\n// Always prefer RESPONSE_MAP (current truth) over pendingGates cache (may contain stale URLs)\nconst fallback = RESPONSE_MAP[keyword];\nif (fallback) {\n  return [{ json: {\n    found: true,\n    senderId,\n    keyword,\n    responseMessage: fallback.response,\n    deliverable: fallback.deliverable,\n    deliverableNom: fallback.deliverableNom,\n    commentId: (pending && pending.keyword === keyword) ? pending.commentId : '',\n    showThankYou\n  } }];\n}\n\n// Only fall back to pendingGates if keyword not in RESPONSE_MAP (very rare)\nif (pending && pending.keyword === keyword) {\n  return [{ json: {\n    found: true,\n    senderId,\n    keyword: pending.keyword,\n    responseMessage: pending.responseMessage,\n    deliverable: pending.deliverable || 'den Link',\n    deliverableNom: pending.deliverableNom || 'der Link',\n    commentId: pending.commentId,\n    showThankYou\n  } }];\n}\n\nreturn [{ json: { found: false, senderId, keyword, reason: 'No pending gate and no fallback found' } }];"
+      },
+      "id": "code-postback",
+      "name": "Resolve Postback Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== OPTIONALE FOLLOW-UP-DM (Standard: AUS) =====\n// Wenn aktiviert, bekommt jeder, der ein Asset erhalten hat, etwas spaeter EINE weitere DM\n// (z.B. Einladung in deine Community). Pro Person nur einmal (Dedup unten).\nconst FOLLOW_UP_ENABLED = false;\nconst FOLLOW_UP_MESSAGE = `Moin! Ich hoffe, der Guide hat dir weitergeholfen.\n\n[HIER DEINE FOLGE-NACHRICHT - z.B. Einladung in deine Community]`;\nconst FOLLOW_UP_URL = 'https://DEINE-SEITE.de';\nconst FOLLOW_UP_BUTTON = 'Mehr erfahren';\n\nif (!FOLLOW_UP_ENABLED) return [];\n\n// Empfaenger-ID je nach Pfad ziehen\nlet igsid = '';\nlet storyKeyword = '';\ntry { igsid = $('Keyword Match + Dedup').first().json.commenterId || ''; } catch (e) {}\nif (!igsid) { try { igsid = $('Resolve Postback Data').first().json.senderId || ''; } catch (e) {} }\nif (!igsid) { try { const ed = $('EARLY Dedup Check').first().json; igsid = ed.senderId || ''; storyKeyword = (ed.triggerKeyword || '').toLowerCase(); } catch (e) {} }\nif (!igsid) return [];\n\n// Dedup: pro Person nur EINE Follow-up-DM (persistiert im Workflow-Speicher)\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.followUpSent) staticData.followUpSent = {};\nif (staticData.followUpSent[igsid]) return [];\nstaticData.followUpSent[igsid] = Date.now();\n\nconst messageBody = JSON.stringify({\n  recipient: { id: igsid },\n  message: {\n    attachment: {\n      type: 'template',\n      payload: {\n        template_type: 'button',\n        text: FOLLOW_UP_MESSAGE,\n        buttons: [\n          { type: 'web_url', url: FOLLOW_UP_URL, title: FOLLOW_UP_BUTTON }\n        ]\n      }\n    }\n  }\n});\nreturn [{ json: { igsid, messageBody } }];"
+      },
+      "id": "community-gate",
+      "name": "Community Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -688
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 180
+      },
+      "id": "community-wait",
+      "name": "Wait Community Delay",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1968,
+        -688
+      ],
+      "webhookId": "00e0bb23-1cb9-4449-a8af-d9f40f8f6641"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.instagram.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $('Community Gate').first().json.messageBody }}",
+        "options": {}
+      },
+      "id": "community-send",
+      "name": "Send Community DM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2176,
+        -688
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Instagram API (Header Auth)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nif (!staticData.communityDmSent) staticData.communityDmSent = {};\nlet igsid = '';\ntry { igsid = $('Community Gate').first().json.igsid || ''; } catch (e) {}\nif (igsid) staticData.communityDmSent[igsid] = Date.now();\nreturn [{ json: { communitySent: true, igsid, timestamp: new Date().toISOString() } }];"
+      },
+      "id": "community-log",
+      "name": "Log Community Sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2384,
+        -688
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "community-linkerr-skip",
+      "name": "Community Skip (Link Err)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1696,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Instagram Comment Received": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 to Meta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 200 to Meta": {
+      "main": [
+        [
+          {
+            "node": "Extract Route Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Match + Dedup": {
+      "main": [
+        [
+          {
+            "node": "Should Send DM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Send DM": {
+      "main": [
+        [
+          {
+            "node": "Is Gated Keyword?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Match - Skip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Human Delay": {
+      "main": [
+        [
+          {
+            "node": "Send Private Reply DM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Private Reply DM": {
+      "main": [
+        [
+          {
+            "node": "Log Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle DM Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Comment Event?": {
+      "main": [
+        [
+          {
+            "node": "Keyword Match + Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resolve Postback Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Gated Keyword?": {
+      "main": [
+        [
+          {
+            "node": "Check Follower Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Human Delay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Follow-Gate DM": {
+      "main": [
+        [
+          {
+            "node": "Log Gate Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 10s Gate Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Success": {
+      "main": [
+        [
+          {
+            "node": "Should Reply to Comment?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Community Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Reply to Comment?": {
+      "main": [
+        [
+          {
+            "node": "Reply to Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Postback?": {
+      "main": [
+        [
+          {
+            "node": "Payload Router",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Postback Skip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Follower (Postback)": {
+      "main": [
+        [
+          {
+            "node": "Is Follower (Postback)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Follower (Postback)?": {
+      "main": [
+        [
+          {
+            "node": "Send Link After Confirm",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 30s Cache Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Gate Sent": {
+      "main": [
+        [
+          {
+            "node": "Should Reply to Comment?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Follower Status": {
+      "main": [
+        [
+          {
+            "node": "Is Follower?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Follower?": {
+      "main": [
+        [
+          {
+            "node": "Human Delay",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Follow-Gate DM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 10s Gate Retry": {
+      "main": [
+        [
+          {
+            "node": "Retry Send Follow-Gate DM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Send Follow-Gate DM": {
+      "main": [
+        [
+          {
+            "node": "Log Gate Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle DM Error": {
+      "main": [
+        [
+          {
+            "node": "Wait 10s DM Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 10s DM Retry": {
+      "main": [
+        [
+          {
+            "node": "Retry Send Private Reply DM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Send Private Reply DM": {
+      "main": [
+        [
+          {
+            "node": "Log Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payload Router": {
+      "main": [
+        [
+          {
+            "node": "Send Link After Confirm",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check Follower (Postback)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 30s Cache Retry": {
+      "main": [
+        [
+          {
+            "node": "Retry Check Follower Postback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Check Follower Postback": {
+      "main": [
+        [
+          {
+            "node": "Is Follower (Retry)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Follower (Retry)?": {
+      "main": [
+        [
+          {
+            "node": "Send Link After Confirm",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Not Following Msg",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Route Event": {
+      "main": [
+        [
+          {
+            "node": "Is Early Trigger?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Early Trigger?": {
+      "main": [
+        [
+          {
+            "node": "EARLY Dedup Check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is Comment Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "EARLY Dedup Check": {
+      "main": [
+        [
+          {
+            "node": "Send EARLY DM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Postback Data": {
+      "main": [
+        [
+          {
+            "node": "Valid Postback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Link After Confirm": {
+      "main": [
+        [
+          {
+            "node": "Community Gate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Community Skip (Link Err)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Community Gate": {
+      "main": [
+        [
+          {
+            "node": "Wait Community Delay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Community Delay": {
+      "main": [
+        [
+          {
+            "node": "Send Community DM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Community DM": {
+      "main": [
+        [
+          {
+            "node": "Log Community Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send EARLY DM": {
+      "main": [
+        [
+          {
+            "node": "Community Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
