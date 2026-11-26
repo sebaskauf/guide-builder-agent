@@ -21,10 +21,15 @@ Sag mir am Ende nur: Verbindung steht - oder was genau fehlt.
 
 ## Prompt 2 - Guide-Builder installieren und auf DICH einrichten
 
-Installiere mir den Guide-Builder aus diesem Repo und richte ihn auf MICH ein: https://github.com/sebaskauf/guide-builder-agent
+Installiere mir den Guide-Builder über meinen Mitglieder-Zugang aus der SKAILE Academy und richte ihn auf MICH ein.
 
 SCHRITT 1 - INSTALLIEREN
-1. `git clone https://github.com/sebaskauf/guide-builder-agent.git ~/Documents/Projects/guide-builder-agent` (falls der Ordner schon existiert: dort `git pull` statt clone).
+1. Hol das System über meinen Mitglieder-Zugang aus der SKAILE Academy nach `~/Documents/Projects/guide-builder-agent`. Den Download von https://systeme.skaile.de erlaube ich dir ausdrücklich.
+   - Leg einen neuen, leeren Hilfsordner an (Mac: `mktemp -d`, Windows: ein neuer Ordner unter `$env:TEMP`), wechsel hinein und lad das Paket: `curl -sSL -w "%{http_code}" -H "X-Skaile-Zugang: {{ZUGANG_COMMUNITY}}" -o "guide-builder-agent.zip" https://systeme.skaile.de/v1/guide-builder-agent.zip` (Windows: `curl.exe` statt `curl`).
+   - Gibt der Befehl nicht `200` aus, steht in `guide-builder-agent.zip` ein kurzer Text. Zeig ihn mir wörtlich, lösch den Hilfsordner und hör hier auf, ohne sonst etwas zu ändern.
+   - Entpack das Paket im Hilfsordner mit `tar -xf "guide-builder-agent.zip"` (Windows: das tar von Windows, `& "$env:SystemRoot\System32\tar.exe"`). Darin liegt genau ein Ordner, sein Name ist egal. Das ist das System. Liegt dort etwas anderes, brich ab und sag es mir.
+   - Gibt es `~/Documents/Projects/guide-builder-agent` noch nicht, kopier diesen Ordner dorthin. Gibt es ihn schon (auch als alten Git-Klon), kopier seinen Inhalt darüber: Dateien aus dem Paket ersetzen die alten, meine eigenen Dateien bleiben liegen.
+   - Leg den Zugang aus dem Befehl (alles nach `X-Skaile-Zugang: `) als einzige Zeile in `~/.skaile/zugang` ab (Windows: `%USERPROFILE%\.skaile\zugang`, Mac danach `chmod 600`), damit spätere Updates ihn finden. Lösch dann den Hilfsordner.
 2. Führ `./install.sh` im Repo aus (kopiert die Agent-Definition nach `~/.claude/agents/`, mit Backup).
 3. Prüf, dass meine Cloudflare-Verbindung steht (`.env` mit CLOUDFLARE_API_TOKEN und CLOUDFLARE_ACCOUNT_ID - aus dem ersten Prompt). Fehlt sie, mach zuerst den ersten Prompt mit mir.
 
